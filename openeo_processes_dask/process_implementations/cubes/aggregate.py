@@ -310,6 +310,11 @@ def aggregate_spatial(
 
     positional_parameters = {"data": 0}
 
+    if len(geometries_list) and (shapely.get_type_id(geometries_list) == 0).all():
+        return _aggregate_points(
+            data, gdf, x_dim, y_dim, reducer, positional_parameters
+        )
+
     # Use the list of geometries directly, addressing potential issues with xvec's zonal_stats expecting list input
     vec_cube = data.xvec.zonal_stats(
         geometries_list,  # Now passing list instead of numpy array
@@ -321,3 +326,49 @@ def aggregate_spatial(
     )
 
     return vec_cube
+
+
+def _aggregate_points(
+    data: RasterCube,
+    gdf: gpd.GeoDataFrame,
+    x_dim: str,
+    y_dim: str,
+    reducer: Callable,
+    positional_parameters: dict,
+) -> VectorCube:
+    """Reduce the cell each point falls in, selecting all points at once.
+
+    Gives the values of the per-geometry `iterate` path, which masks the whole
+    cube once for every geometry, at a fraction of its cost. A point outside the
+    cube reduces an all no-data cell.
+    """
+    cols, rows = ~data.rio.transform() * (gdf.geometry.x.values, gdf.geometry.y.values)
+    cols = np.floor(cols).astype(int)
+    rows = np.floor(rows).astype(int)
+    inside = (
+        (cols >= 0)
+        & (cols < data.sizes[x_dim])
+        & (rows >= 0)
+        & (rows < data.sizes[y_dim])
+    )
+    cells = data.isel(
+        {
+            x_dim: xr.DataArray(np.where(inside, cols, 0), dims="geometry"),
+            y_dim: xr.DataArray(np.where(inside, rows, 0), dims="geometry"),
+        }
+    ).where(xr.DataArray(inside, dims="geometry"))
+
+    # Keep y and x as dimensions of length 1, so the reducer is called as it is
+    # for a polygon.
+    cells = cells.drop_vars([x_dim, y_dim]).expand_dims([y_dim, x_dim], axis=[-2, -1])
+    vec_cube = cells.reduce(
+        reducer,
+        dim=(y_dim, x_dim),
+        keep_attrs=True,
+        positional_parameters=positional_parameters,
+    )
+    return (
+        vec_cube.transpose("geometry", ...)
+        .assign_coords(geometry=("geometry", gdf.geometry.values.astype("O")))
+        .xvec.set_geom_indexes("geometry", crs=gdf.crs)
+    )
