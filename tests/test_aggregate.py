@@ -3,6 +3,7 @@ from functools import partial
 import geopandas as gpd
 import numpy as np
 import pytest
+import shapely
 import xarray as xr
 from openeo_pg_parser_networkx.pg_schema import (
     ParameterReference,
@@ -208,6 +209,31 @@ def test_aggregate_spatial(
     )
 
     assert len(output_cube.dims) < len(input_cube.dims)
+
+    # Points take their cell's value, as the per-geometry `iterate` path gives,
+    # and a point outside the cube gives no-data.
+    step = float(input_cube.x[1] - input_cube.x[0])
+    points = gpd.GeoDataFrame(
+        geometry=[
+            shapely.Point(input_cube.x[i] + step / 4, input_cube.y[j] - step / 4)
+            for i, j in [(0, 0), (5, 7), (29, 29)]
+        ]
+        + [shapely.Point(input_cube.x[0] - 10 * step, input_cube.y[0])],
+        crs=input_cube.rio.crs,
+    )
+    output_cube = aggregate_spatial(data=input_cube, geometries=points, reducer=reducer)
+    expected_cube = input_cube.xvec.zonal_stats(
+        list(points.geometry),
+        x_coords="x",
+        y_coords="y",
+        method="iterate",
+        stats=reducer,
+        positional_parameters={"data": 0},
+    )
+    assert output_cube.dims == expected_cube.dims
+    np.testing.assert_array_equal(output_cube.values, expected_cube.values)
+    assert not np.isnan(output_cube.values[:3]).any()
+    assert np.isnan(output_cube.values[3]).all()
 
     _process = partial(
         process_registry["median"].implementation,
