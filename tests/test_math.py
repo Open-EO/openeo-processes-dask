@@ -39,6 +39,83 @@ def test_sum():
     assert np.isnan(_sum([1, np.nan], ignore_nodata=False))
 
 
+@pytest.mark.parametrize("reducer,identity", [(_sum, 0), (product, 1)])
+@pytest.mark.parametrize(
+    "array,expected,axis",
+    [
+        # Only no-data values: ignoring them leaves an empty array -> null (#437)
+        (np.array([np.nan]), np.nan, None),
+        (np.array([np.nan, np.nan, np.nan]), np.nan, None),
+        # Cells that are all no-data along the reduced axis become NaN,
+        # all other cells are reduced as usual.
+        (
+            np.array([[np.nan, 2.0, np.nan], [np.nan, 3.0, 4.0]]),
+            {_sum: np.array([np.nan, 5.0, 4.0]), product: np.array([np.nan, 6.0, 4.0])},
+            0,
+        ),
+        (
+            np.array([[np.nan, np.nan], [1.0, np.nan]]),
+            {_sum: np.array([np.nan, 1.0]), product: np.array([np.nan, 1.0])},
+            1,
+        ),
+    ],
+)
+def test_sum_product_all_nodata(reducer, identity, array, expected, axis):
+    if isinstance(expected, dict):
+        expected = expected[reducer]
+
+    result_np = reducer(array, ignore_nodata=True, axis=axis)
+    np.testing.assert_array_equal(result_np, expected)
+
+    result_dask = reducer(da.from_array(array, chunks=1), ignore_nodata=True, axis=axis)
+    assert isinstance(result_dask, da.Array)
+    np.testing.assert_array_equal(result_dask.compute(), expected)
+
+
+@pytest.mark.parametrize("reducer", [_sum, product])
+def test_sum_product_nodata_keepdims_and_dtype(reducer):
+    array = np.array([[np.nan, 2.0], [np.nan, 3.0]], dtype=np.float32)
+    result = reducer(array, axis=0, keepdims=True)
+    assert result.shape == (1, 2)
+    assert result.dtype == np.float32
+    assert np.isnan(result[0, 0]) and not np.isnan(result[0, 1])
+
+    # Integer input cannot contain no-data and must not be upcast to float.
+    int_result = reducer(np.array([[1, 2], [3, 4]], dtype=np.int16), axis=0)
+    assert int_result.dtype.kind == "i"
+
+    # Scalar reduction still returns a scalar, also for plain lists.
+    assert np.isscalar(reducer([np.nan, 2.0]))
+    assert np.isnan(reducer([np.nan, np.nan]))
+    # Infinity is a valid value, not no-data.
+    assert reducer([np.inf, np.nan]) == np.inf
+
+
+@pytest.mark.parametrize("reducer,np_op", [(_sum, np.nansum), (product, np.nanprod)])
+@pytest.mark.parametrize("chunks", [(1, 1, 1), (2, 4, 3), (7, 9, 5)])
+@pytest.mark.parametrize("axis", [0, 1, 2, (0, 1), None])
+@pytest.mark.parametrize("keepdims", [False, True])
+def test_sum_product_nodata_dask_chunks(reducer, np_op, chunks, axis, keepdims):
+    """Dask results match numpy, also when the reduced axis spans many chunks."""
+    rng = np.random.default_rng(42)
+    array = rng.random((7, 9, 5)).astype(np.float32)
+    array[rng.random(array.shape) < 0.5] = np.nan
+    array[:, 0, 0] = np.nan
+    array[0, :, :] = np.nan
+
+    expected = np.where(
+        np.isnan(array).all(axis=axis, keepdims=keepdims),
+        np.nan,
+        np_op(array, axis=axis, keepdims=keepdims),
+    )
+    result = reducer(
+        da.from_array(array, chunks=chunks), axis=axis, keepdims=keepdims
+    ).compute()
+    assert result.dtype == np.float32
+    assert np.shape(result) == np.shape(expected)
+    np.testing.assert_allclose(result, expected, rtol=1e-5)
+
+
 def test_e():
     assert e() == pytest.approx(2.71828182846)
 
