@@ -92,6 +92,28 @@ def test_sum_product_nodata_keepdims_and_dtype(reducer):
 
 
 @pytest.mark.parametrize("reducer,np_op", [(_sum, np.nansum), (product, np.nanprod)])
+@pytest.mark.parametrize(
+    "array",
+    [
+        np.array([[1, 2], [3, 4]], dtype=np.int32),
+        np.array([[True, True], [False, True]]),
+        np.array([[1.0, np.nan], [np.nan, np.nan]], dtype=object),
+    ],
+)
+@pytest.mark.parametrize("axis", [None, 0])
+@pytest.mark.parametrize("use_dask", [False, True])
+def test_sum_product_non_float_unchanged(reducer, np_op, array, axis, use_dask):
+    """Non-float input is reduced exactly as before #437 (np.nansum/np.nanprod)."""
+    expected = np_op(array, axis=axis)
+    data = da.from_array(array, chunks=1) if use_dask else array
+    result = reducer(data, axis=axis)
+    if use_dask:
+        result = result.compute()
+    np.testing.assert_array_equal(result, expected)
+    assert np.asarray(result).dtype == np.asarray(expected).dtype
+
+
+@pytest.mark.parametrize("reducer,np_op", [(_sum, np.nansum), (product, np.nanprod)])
 @pytest.mark.parametrize("chunks", [(1, 1, 1), (2, 4, 3), (7, 9, 5)])
 @pytest.mark.parametrize("axis", [0, 1, 2, (0, 1), None])
 @pytest.mark.parametrize("keepdims", [False, True])

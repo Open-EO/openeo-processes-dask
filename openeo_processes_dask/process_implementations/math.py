@@ -400,7 +400,7 @@ def _nan_reduce_block(data, op, identity, axis=None, keepdims=False, **kwargs):
     return np.where(mask.all(axis=axis, keepdims=keepdims), np.nan, result)
 
 
-def _nan_reduce(data, op, identity, axis=None, keepdims=False):
+def _nan_reduce(data, op, nan_op, identity, axis=None, keepdims=False):
     """Reduce with `op`, ignoring NaN, but return NaN where all inputs are NaN.
 
     `np.nansum`/`np.nanprod` return the identity (0/1) when every value along
@@ -409,9 +409,11 @@ def _nan_reduce(data, op, identity, axis=None, keepdims=False):
     """
     if isinstance(data, (list, tuple)):
         data = np.asarray(data)
-    # Integer and boolean arrays cannot hold NaN: plain reduction is enough.
+    # Only float arrays are changed by this fix. Any other input (integer,
+    # boolean, object) is reduced exactly as before, with `nan_op`
+    # (`np.nansum`/`np.nanprod`).
     if not np.issubdtype(data.dtype, np.inexact):
-        return op(data, axis=axis, keepdims=keepdims)
+        return nan_op(data, axis=axis, keepdims=keepdims)
 
     func = partial(_nan_reduce_block, op=op, identity=identity)
     if _is_dask_array(data):
@@ -438,7 +440,7 @@ def _sum(data, ignore_nodata=True, axis=None, keepdims=False):
         return nan(data=data)
 
     if ignore_nodata:
-        result = _nan_reduce(data, np.sum, 0, axis=axis, keepdims=keepdims)
+        result = _nan_reduce(data, np.sum, np.nansum, 0, axis=axis, keepdims=keepdims)
     else:
         result = np.sum(data, axis=axis, keepdims=keepdims)
     return result
@@ -449,7 +451,7 @@ def product(data, ignore_nodata=True, axis=None, keepdims=False):
         return nan(data=data)
 
     if ignore_nodata:
-        result = _nan_reduce(data, np.prod, 1, axis=axis, keepdims=keepdims)
+        result = _nan_reduce(data, np.prod, np.nanprod, 1, axis=axis, keepdims=keepdims)
     else:
         result = np.prod(data, axis=axis, keepdims=keepdims)
     return result
