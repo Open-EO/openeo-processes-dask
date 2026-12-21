@@ -1,4 +1,5 @@
 import logging
+from functools import partial
 
 import dask
 import dask.array as da
@@ -387,12 +388,59 @@ def quantiles(
     return result
 
 
+def _nan_reduce_block(data, op, identity, axis=None, keepdims=False, **kwargs):
+    """NaN-ignoring reduction of an in-memory block; all-NaN slices give NaN.
+
+    The NaN mask is computed once and reused for both the fill and the
+    "all no-data" check. Because all-NaN slices come out as NaN, the function can be applied again
+    to partial results, which is what the dask tree reduction below relies on.
+    """
+    mask = np.isnan(data)
+    result = op(np.where(mask, identity, data), axis=axis, keepdims=keepdims)
+    return np.where(mask.all(axis=axis, keepdims=keepdims), np.nan, result)
+
+
+def _nan_reduce(data, op, nan_op, identity, axis=None, keepdims=False):
+    """Reduce with `op`, ignoring NaN, but return NaN where all inputs are NaN.
+
+    `np.nansum`/`np.nanprod` return the identity (0/1) when every value along
+    the reduced axis is no-data. Following the openEO spec, ignoring all
+    no-data values leaves an empty array, whose sum/product is `null` (#437).
+    """
+    if isinstance(data, (list, tuple)):
+        data = np.asarray(data)
+    # Only float arrays are changed by this fix. Any other input (integer,
+    # boolean, object) is reduced exactly as before, with `nan_op`
+    # (`np.nansum`/`np.nanprod`).
+    if not np.issubdtype(data.dtype, np.inexact):
+        return nan_op(data, axis=axis, keepdims=keepdims)
+
+    func = partial(_nan_reduce_block, op=op, identity=identity)
+    if _is_dask_array(data):
+        # A single dask reduction (same graph shape as `da.nansum`), instead of
+        # chaining isnan/where/all, keeps the task count low on small chunks.
+        return da.reduction(
+            data,
+            chunk=func,
+            combine=func,
+            aggregate=func,
+            axis=axis,
+            keepdims=keepdims,
+            dtype=data.dtype,
+        )
+
+    result = func(data, axis=axis, keepdims=keepdims)
+    if isinstance(result, np.ndarray) and result.ndim == 0:
+        result = result[()]
+    return result
+
+
 def _sum(data, ignore_nodata=True, axis=None, keepdims=False):
     if len(data) == 0:
         return nan(data=data)
 
     if ignore_nodata:
-        result = np.nansum(data, axis=axis, keepdims=keepdims)
+        result = _nan_reduce(data, np.sum, np.nansum, 0, axis=axis, keepdims=keepdims)
     else:
         result = np.sum(data, axis=axis, keepdims=keepdims)
     return result
@@ -403,7 +451,7 @@ def product(data, ignore_nodata=True, axis=None, keepdims=False):
         return nan(data=data)
 
     if ignore_nodata:
-        result = np.nanprod(data, axis=axis, keepdims=keepdims)
+        result = _nan_reduce(data, np.prod, np.nanprod, 1, axis=axis, keepdims=keepdims)
     else:
         result = np.prod(data, axis=axis, keepdims=keepdims)
     return result
