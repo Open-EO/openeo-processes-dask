@@ -1,6 +1,6 @@
 [project]
 name = "openeo-processes-dask"
-version = "2026.9.1"
+version = "2026.12.1"
 description = "Python implementations of many OpenEO processes, dask-friendly by default."
 authors = [
     {name = "Sean Hoyal", email = "sean.hoyal@eodc.eu"},
