@@ -271,6 +271,109 @@ def test_apply_dimension_filter_processes(
     assert output_cube.shape <= input_cube.shape
 
 
+@pytest.mark.parametrize("size", [(6, 5, 4, 3)])
+@pytest.mark.parametrize("dtype", [np.float32])
+@pytest.mark.parametrize("selection", [{"index": 1}, {"label": "B03"}])
+def test_apply_dimension_array_element(
+    temporal_interval, bounding_box, random_raster_data, process_registry, selection
+):
+    input_cube = create_fake_rastercube(
+        data=random_raster_data,
+        spatial_extent=bounding_box,
+        temporal_extent=temporal_interval,
+        bands=["B02", "B03", "B04"],
+        backend="dask",
+    )
+
+    def _process(data, **kwargs):
+        element = process_registry["array_element"].implementation(
+            data, data=ParameterReference(from_parameter="data"), **selection, **kwargs
+        )
+        return process_registry["array_append"].implementation(
+            data,
+            data=ParameterReference(from_parameter="data"),
+            value=element,
+            **kwargs,
+        )
+
+    output_cube = apply_dimension(data=input_cube, process=_process, dimension="bands")
+
+    assert output_cube.shape == (6, 5, 4, 4)
+    np.testing.assert_array_equal(output_cube[..., :3], input_cube)
+    np.testing.assert_array_equal(output_cube[..., 3], input_cube.sel(bands="B03"))
+
+
+@pytest.mark.parametrize(
+    "labels, expected",
+    [
+        (np.array(["2024-01-01", "2024-01-02", "2024-01-05"], "datetime64[ns]"), 1),
+        (np.array([5.0, 4.0, 1.0]), 1),
+        (np.array(["B02", "B03", "B04"]), 2),
+        (np.array(["B02", "B03", "B04"], dtype=object), 2),
+        (np.array([1, 3, 2]), 2),
+    ],
+)
+def test_apply_dimension_interpolate_uses_labels(labels, expected, process_registry):
+    input_cube = xr.DataArray(
+        np.array([[0, np.nan, 4], [0, np.nan, 4]]),
+        dims=("x", "dim"),
+        coords={"dim": labels},
+    )
+    _process = partial(
+        process_registry["array_interpolate_linear"].implementation,
+        data=ParameterReference(from_parameter="data"),
+    )
+
+    output_cube = apply_dimension(data=input_cube, process=_process, dimension="dim")
+
+    np.testing.assert_allclose(output_cube, [[0, expected, 4]] * 2)
+
+
+def test_apply_dimension_labels_1d(process_registry):
+    input_cube = xr.DataArray(
+        np.array([1, 2, 3]), dims=("bands",), coords={"bands": ["B02", "B03", "B04"]}
+    )
+    data = ParameterReference(from_parameter="data")
+
+    labels = apply_dimension(
+        data=input_cube,
+        process=partial(process_registry["array_labels"].implementation, data=data),
+        dimension="bands",
+    )
+    np.testing.assert_array_equal(labels, ["B02", "B03", "B04"])
+
+    appended = apply_dimension(
+        data=input_cube,
+        process=partial(
+            process_registry["array_append"].implementation,
+            data=data,
+            value=4,
+            label="B08",
+        ),
+        dimension="bands",
+    )
+    np.testing.assert_array_equal(appended, [1, 2, 3, 4])
+
+
+def test_apply_dimension_append_1d_temporal(process_registry):
+    input_cube = xr.DataArray(
+        np.array([1, 2]),
+        dims=("t",),
+        coords={"t": np.array(["2024-01-01", "2024-01-02"], "datetime64[ns]")},
+    )
+
+    output_cube = apply_dimension(
+        data=input_cube,
+        process=partial(
+            process_registry["array_append"].implementation,
+            data=ParameterReference(from_parameter="data"),
+            value=3,
+        ),
+        dimension="t",
+    )
+    np.testing.assert_array_equal(output_cube, [1, 2, 3])
+
+
 @pytest.mark.parametrize("size", [(6, 5, 4, 4)])
 @pytest.mark.parametrize("dtype", [np.float32])
 def test_apply_kernel(temporal_interval, bounding_box, random_raster_data):
