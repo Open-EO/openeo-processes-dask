@@ -82,6 +82,7 @@ def apply_dimension(
             "keepdims": keepdims,
             "source_transposed_axis": data.get_axis_num(dimension),
             "context": context,
+            "dim_labels": data[dimension].values,
         },
         exclude_dims={dimension},
     )

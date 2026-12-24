@@ -190,7 +190,8 @@ def array_concat(array1: ArrayLike, array2: ArrayLike, axis=None) -> ArrayLike:
     labels1, array1 = get_labels(array1)
     labels2, array2 = get_labels(array2)
 
-    if len(np.intersect1d(labels1, labels2)) > 0:
+    both_labeled = len(labels1) > 0 and len(labels2) > 0
+    if both_labeled and len(np.intersect1d(labels1, labels2)) > 0:
         raise ArrayLabelConflict(
             "At least one label exists in both arrays and the conflict must be resolved before."
         )
@@ -219,7 +220,7 @@ def array_concat(array1: ArrayLike, array2: ArrayLike, axis=None) -> ArrayLike:
             f"array_concat: different datatypes for array1 ({array1.dtype}) and array2 ({array2.dtype}), cast to {concat.dtype}"
         )
 
-    if len(labels1) > 0 and len(labels2) > 0:
+    if both_labeled:
         labels = np.concatenate([labels1, labels2])
         concat = array_create_labeled(data=concat, labels=labels)
     return concat
@@ -244,7 +245,7 @@ def array_append(
         concat = array_concat(data, value, axis=axis)
         return concat
 
-    if dim_labels:
+    if dim_labels is not None and len(dim_labels) == len(data):
         data = array_create_labeled(data=data, labels=dim_labels)
     if label is not None:
         labels, _ = get_labels(data)
@@ -325,7 +326,7 @@ def array_find(
 
 
 def array_find_label(data: ArrayLike, label: Union[str, int, float], dim_labels=None):
-    if dim_labels:
+    if dim_labels is not None:
         labels = dim_labels
     else:
         labels, data = get_labels(data)
@@ -368,7 +369,7 @@ def array_filter(
 
 
 def array_labels(data: ArrayLike, axis=None, dim_labels=None) -> ArrayLike:
-    if dim_labels:
+    if dim_labels is not None:
         return dim_labels
     if isinstance(data, xr.DataArray) and axis:
         dim = data.dims[axis]
@@ -408,21 +409,27 @@ def array_interpolate_linear(data: ArrayLike, axis=None, dim_labels=None):
     if len(x) > 0:
         dim_labels = x
         return_label = True
-    if dim_labels:
+    size = data.shape[axis] if axis else len(data)
+    if dim_labels is not None:
         x = np.array(dim_labels)
-    if np.array(x).dtype.type is np.str_:
+    if np.array(x).dtype.kind in "MOU":
         try:
             x = np.array(x, dtype="datetime64").astype(float)
         except Exception:
             try:
                 x = np.array(x, dtype=float)
             except Exception:
-                x = np.arange(len(data))
-    if len(x) == 0:
-        if axis:
-            x = np.arange(data.shape[axis])
-        else:
-            x = np.arange(len(data))
+                x = np.arange(size)
+    if len(x) != size:
+        # No labels, or an earlier process changed the number of elements.
+        x = np.arange(size)
+    # np.interp needs increasing x values, but e.g. y labels are often decreasing.
+    x = np.asarray(x, dtype=float)
+    steps = np.diff(x)
+    if (steps < 0).all():
+        x = -x
+    elif (steps < 0).any():
+        x = np.arange(size)
 
     def interp(data):
         data = np.asarray(data)
