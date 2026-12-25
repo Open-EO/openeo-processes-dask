@@ -105,3 +105,12 @@ def test_polygon_buffer(geometry_dict):
 
     with pytest.raises(UnitMismatch):
         error = vector_buffer(geometries=geometry, distance=1)
+
+
+@pytest.mark.parametrize(
+    "process_id", ["load_geojson", "vector_buffer", "vector_reproject"]
+)
+def test_vector_processes_are_registered(process_registry, process_id):
+    registered = process_registry[process_id]
+    assert registered.implementation is not None
+    assert registered.spec["id"] == process_id
